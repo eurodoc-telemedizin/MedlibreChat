@@ -1,3 +1,7 @@
+# TEL-1449 / TEL-1450: MedlibreChat arm64 image, pushed to GitHub Container Registry (ghcr.io)
+# instead of Docker Hub. No Docker Hub secrets needed: the job logs in with the built-in GITHUB_TOKEN.
+# Actions are pinned by full commit SHA (CHR-10 / TEL-1444 requirement); the tag is in the comment.
+
 name: Build MedlibreChat (arm64, medlibre)
 
 on:
@@ -12,47 +16,79 @@ concurrency:
   group: build-medlibre-arm64-${{ github.ref }}
   cancel-in-progress: true
 
+# Only this workflow gets these rights, only for this run.
 permissions:
   contents: read
+  packages: write       # push to ghcr.io
+  id-token: write       # sign the build provenance (Sigstore, keyless)
+  attestations: write   # store the provenance attestation on GitHub
 
 env:
-  IMAGE: eurodoc/medlibre-librechat
+  REGISTRY: ghcr.io
+  # Must be lowercase. Owner = the GitHub org of this repo.
+  IMAGE: ghcr.io/eurodoc-telemedizin/medlibre-librechat
 
 jobs:
   build:
-    # Native arm64 -> no QEMU (GB10/GX10 target). Free on public repos; uses plan minutes on private.
-    # If the repo is private without arm64 minutes, point this at your GB10 box:
-    #   runs-on: [self-hosted, linux, ARM64]
+    # Native arm64 runner (GB10/GX10 target), no QEMU.
     runs-on: ubuntu-24.04-arm
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Short SHA
         id: vars
         run: echo "sha=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
-      # Root Dockerfile = full LibreChat image (API + built frontend), same as upstream's
-      # librechat image. Two tags: a moving one for compose, and a per-commit one for rollback.
-      # GHA cache keeps the npm install / frontend build layers between runs.
+      # Root Dockerfile = full LibreChat image (API + built frontend).
+      # Two tags: a moving one for compose, and a per-commit one for rollback.
+      # sbom + provenance: BuildKit attaches an SBOM and a provenance record to the image.
       - name: Build & push MedlibreChat (arm64)
-        uses: docker/build-push-action@v6
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: Dockerfile
           platforms: linux/arm64
           push: true
+          sbom: true
+          provenance: mode=max
           tags: |
             ${{ env.IMAGE }}:medlibre
             ${{ env.IMAGE }}:sha-${{ steps.vars.outputs.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # Signed build provenance, checkable later with:
+      #   gh attestation verify oci://ghcr.io/eurodoc-telemedizin/medlibre-librechat@<digest> --owner eurodoc-telemedizin
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+      - name: Write digest to the run summary
+        run: |
+          {
+            echo "### MedlibreChat image"
+            echo "- Image: \`${IMAGE}\`"
+            echo "- Tags: \`medlibre\`, \`sha-${{ steps.vars.outputs.sha }}\`"
+            echo "- Digest: \`${{ steps.push.outputs.digest }}\`"
+            echo "- Commit: \`${GITHUB_SHA}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
