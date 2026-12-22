@@ -92,3 +92,39 @@ jobs:
             echo "- Digest: \`${{ steps.push.outputs.digest }}\`"
             echo "- Commit: \`${GITHUB_SHA}\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Runs only if the build succeeded, ON the GX10 via the org's self-hosted runner
+  # (outbound HTTPS only, works behind the VPN). No third-party actions used.
+  # Logs in with this run's GITHUB_TOKEN in a throwaway Docker config, so nothing
+  # on the server depends on a personal token.
+  deploy:
+    needs: build
+    runs-on: [self-hosted, linux, ARM64, gx10]
+    environment: production
+    permissions:
+      contents: read
+      packages: read      # pull from ghcr.io
+    concurrency:
+      group: deploy-medlibre-librechat
+      cancel-in-progress: false
+    env:
+      # LibreChat compose folder on the GX10, and its service for medlibre-librechat.
+      DEPLOY_PATH: /home/tmj/git/medlibre-docker-services/librechat
+      SERVICE: librechat
+      DOCKER_CONFIG: ${{ runner.temp }}/docker-config
+    steps:
+      - name: Deploy MedlibreChat on GX10
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p "$DOCKER_CONFIG"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cd "$DEPLOY_PATH"
+          docker compose pull "$SERVICE"
+          docker compose up -d "$SERVICE"
+          docker image prune -f >/dev/null || true
+          docker compose ps "$SERVICE"
+
+      - name: Remove temporary Docker login
+        if: always()
+        run: rm -rf "$DOCKER_CONFIG"
