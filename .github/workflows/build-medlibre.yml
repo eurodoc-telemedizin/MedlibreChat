@@ -111,11 +111,11 @@ jobs:
       # LibreChat compose folder on the GX10, and its service for medlibre-librechat.
       DEPLOY_PATH: /home/tmj/git/medlibre-docker-services/librechat
       SERVICE: librechat
-      DOCKER_CONFIG: ${{ runner.temp }}/docker-config
     steps:
       - name: Deploy MedlibreChat on GX10
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOCKER_CONFIG: ${{ runner.temp }}/docker-config
         run: |
           mkdir -p "$DOCKER_CONFIG"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
@@ -127,4 +127,6 @@ jobs:
 
       - name: Remove temporary Docker login
         if: always()
+        env:
+          DOCKER_CONFIG: ${{ runner.temp }}/docker-config
         run: rm -rf "$DOCKER_CONFIG"
